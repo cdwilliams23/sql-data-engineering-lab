@@ -218,14 +218,16 @@ class TestSilverTransactions(unittest.TestCase):
             StructField("CreatedDate", StringType(), True),
             StructField("Amount", StringType(), True),
             StructField("TransactionType", StringType(), True),
-            StructField("BatchDate", DateType(), True)
+            StructField("BatchDate", DateType(), True),
+            StructField("Currency", StringType(), True)
         ])
         test_data = [(
             "T100",           # TransactionId
             "2026-08-20",     # CreatedDate
             "100.005",        # Amount
             "Deposit",        # TransactionType
-            date(2026, 9, 1)  # BatchDate
+            date(2026, 9, 1),  # BatchDate
+            "JMD"             # Currency
         )]
 
         test_df = self.spark.createDataFrame(test_data, schema=schema)
@@ -239,19 +241,21 @@ class TestSilverTransactions(unittest.TestCase):
 
     def test_amount_precision_boundaries(self):
         schema = StructType([
-                    StructField("TransactionId", StringType(), True),
-                    StructField("CreatedDate", StringType(), True),
-                    StructField("Amount", StringType(), True),
-                    StructField("TransactionType", StringType(), True),
-                    StructField("BatchDate", DateType(), True)
-                ])
-        test_data = [("T101", "2026-08-20", "100", "Deposit", date(2026, 9, 1)),
-                        ("T102", "2026-08-21", "100.0", "Deposit", date(2026, 9, 1)),
-                        ("T103", "2026-08-22", "100.00", "Deposit", date(2026, 9, 1)),
-                        ("T104", "2026-08-23", "100.000", "Deposit", date(2026, 9, 1)),
-                        ("T105", "2026-08-24", "0.01", "Deposit", date(2026, 9, 1)),
-                        ("T106", "2026-08-25", "0.00", "Deposit", date(2026, 9, 1))
-                ]
+            StructField("TransactionId", StringType(), True),
+            StructField("CreatedDate", StringType(), True),
+            StructField("Amount", StringType(), True),
+            StructField("TransactionType", StringType(), True),
+            StructField("BatchDate", DateType(), True),
+            StructField("Currency", StringType(), True)
+        ])
+        test_data = [
+            ("T101", "2026-08-20", "100", "Deposit", date(2026, 9, 1), "JMD"),
+            ("T102", "2026-08-21", "100.0", "Deposit", date(2026, 9, 1), "JMD"),
+            ("T103", "2026-08-22", "100.00", "Deposit", date(2026, 9, 1), "JMD"),
+            ("T104", "2026-08-23", "100.000", "Deposit", date(2026, 9, 1), "JMD"),
+            ("T105", "2026-08-24", "0.01", "Deposit", date(2026, 9, 1), "JMD"),
+            ("T106", "2026-08-25", "0.00", "Deposit", date(2026, 9, 1), "JMD")
+        ]
 
         test_df = self.spark.createDataFrame(test_data, schema = schema)
         silver_df = silver.transform_silver_transactions(test_df)
@@ -369,3 +373,57 @@ class TestSilverTransactions(unittest.TestCase):
 
             second_batch_rejected_after_rerun_df = self.spark.read.parquet(str(second_batch_rejected_path))
             self.assertEqual(second_batch_rejected_after_rerun_df.count(), rejected_df.count())
+
+    def test_currency_normalization_and_validation(self):
+        schema = StructType([
+                    StructField("TransactionId", StringType(), True),
+                    StructField("CreatedDate", StringType(), True),
+                    StructField("Amount", StringType(), True),
+                    StructField("TransactionType", StringType(), True),
+                    StructField("BatchDate", DateType(), True),
+                    StructField("Currency", StringType(), True)
+                ])
+        test_data = [
+                    ("T101", "2026-08-20", "100", "Deposit", date(2026, 9, 1), " jmd "),
+                    ("T102", "2026-08-21", "100.0", "Deposit", date(2026, 9, 1), "jmd"),
+                    ("T103", "2026-08-22", "100.00", "Deposit", date(2026, 9, 1), "USD"),
+                    ("T104", "2026-08-23", "100.00", "Deposit", date(2026, 9, 1), None),
+                ]
+        test_df = self.spark.createDataFrame(test_data, schema = schema)
+        silver_df = silver.transform_silver_transactions(test_df)
+
+        test_cases = {
+                    "T101": True,
+                    "T102": True,
+                    "T103": False,
+                    "T104": False,
+                    }
+
+        expected_currencies = {
+                "T101": "JMD",
+                "T102": "JMD",
+                "T103": "USD",
+                "T104": None,
+                }
+
+        rows = silver_df.collect()
+        self.assertEqual(len(rows), len(test_cases))
+
+        for row in rows:
+            row_transaction_id = row["TransactionId"]
+
+            self.assertIs(
+                row["IsValidCurrency"],
+                test_cases[row_transaction_id],
+                f"Unexpected validation result for TransactionId {row_transaction_id}"
+            )
+
+            self.assertEqual(
+                row["Currency"],
+                expected_currencies[row_transaction_id]
+            )
+
+            if test_cases[row_transaction_id]:
+                self.assertNotIn("INVALID_CURRENCY", row["RejectionReasons"])
+            else:
+                self.assertIn("INVALID_CURRENCY", row["RejectionReasons"])

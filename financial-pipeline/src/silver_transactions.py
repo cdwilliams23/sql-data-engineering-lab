@@ -41,6 +41,13 @@ def normalize_transaction_types(df: DataFrame) -> DataFrame:
         .withColumn("TransactionType", F.trim(F.col("TransactionType")))
     )
 
+def normalize_transaction_currency(df: DataFrame) -> DataFrame:
+    """Normalize transaction currency codes."""
+    return df.withColumn(
+        "Currency",
+        F.upper(F.trim(F.col("Currency")))
+    )
+
 def validate_transaction_types(df: DataFrame) -> DataFrame:
     valid_types = ["Deposit", "Withdrawal"]
     is_valid_type = F.col("TransactionType").isin(valid_types) & (F.col("TransactionType").isNotNull())
@@ -49,6 +56,17 @@ def validate_transaction_types(df: DataFrame) -> DataFrame:
         .withColumn("IsValidTransactionType", is_valid_type)
     )
 
+def validate_transaction_currency(df: DataFrame) -> DataFrame:
+    """Validate supported transaction currencies."""
+    supported_currencies = ["JMD"]
+
+    is_valid_currency = (
+        F.col("Currency").isNotNull()
+        & F.col("Currency").isin(supported_currencies)
+    )
+
+    return df.withColumn("IsValidCurrency", is_valid_currency)
+
 def validate_transaction_record(df: DataFrame) -> DataFrame:
     is_valid_record = (
     F.col("IsValidDate")
@@ -56,6 +74,7 @@ def validate_transaction_record(df: DataFrame) -> DataFrame:
     & F.col("IsValidTransactionType")
     & F.col("IsUniqueTransactionId")
     & F.col("IsValidTransactionId")
+    & F.col("IsValidCurrency")
     )
     return (
         df
@@ -76,7 +95,8 @@ def add_rejection_reasons(df: DataFrame) -> DataFrame:
                         F.lit("INVALID_TRANSACTION_TYPE")
                     ),
                     F.when(~F.col("IsUniqueTransactionId"), F.lit("DUPLICATE_TRANSACTION_ID")),
-                    F.when(~F.col("IsValidTransactionId"), F.lit("INVALID_TRANSACTION_ID"))
+                    F.when(~F.col("IsValidTransactionId"), F.lit("INVALID_TRANSACTION_ID")),
+                    F.when(~F.col("IsValidCurrency"), F.lit("INVALID_CURRENCY"))
                 )
             )
         )
@@ -141,10 +161,12 @@ def transform_silver_transactions(bronze_df: DataFrame) -> DataFrame:
         bronze_df
         .transform(parse_transaction_fields)
         .transform(normalize_transaction_types)
+        .transform(normalize_transaction_currency)
         .transform(normalize_transaction_ids)
         .transform(validate_transaction_dates)
         .transform(validate_transaction_amounts)
         .transform(validate_transaction_types)
+        .transform(validate_transaction_currency)
         .transform(validate_transaction_ids)
         .transform(validate_transaction_record)
         .transform(add_rejection_reasons)
